@@ -5,27 +5,27 @@ SKILL_NAME="dev-team"
 DEFAULT_REPO="WackoPickleRave/t3-dev-team"
 REPO="${T3_DEV_TEAM_REPO:-$DEFAULT_REPO}"
 REF="${T3_DEV_TEAM_REF:-main}"
+PONYTAIL_REPO_URL="https://github.com/DietrichGebert/ponytail"
 
-PROVIDERS=""
 UNINSTALL=0
 DRY_RUN=0
 FORCE=0
 
 usage() {
   cat <<'EOF'
-Install or uninstall the T3 Code /dev-team skill.
+Install or uninstall the T3 Code /dev-team skill (Gemini / Antigravity only).
+Also installs the ponytail Antigravity plugin if it is not already installed.
 
 Usage:
   ./install.sh [options]
   curl -fsSL https://raw.githubusercontent.com/WackoPickleRave/t3-dev-team/main/install.sh | bash -s -- [options]
 
 Options:
-  --providers <list>   Comma-separated providers: gemini, codex, claude, or all
-                       Default: gemini,codex (plus claude if ~/.claude exists)
   --ref <branch|tag>   GitHub branch or tag when downloading remotely (default: main)
   --force              Back up and replace an existing non-symlink directory at target
   --dry-run            Print actions without modifying files
-  --uninstall          Remove symlinks and ~/.agents/skills/dev-team
+  --uninstall          Remove the Gemini symlink and ~/.agents/skills/dev-team
+                       (does not uninstall the ponytail plugin)
   -h, --help           Show this help message
 EOF
 }
@@ -50,18 +50,6 @@ run_cmd() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --providers)
-      if [ "$#" -lt 2 ]; then
-        err "--providers requires a value"
-        exit 1
-      fi
-      PROVIDERS="$2"
-      shift 2
-      ;;
-    --providers=*)
-      PROVIDERS="${1#*=}"
-      shift
-      ;;
     --ref)
       if [ "$#" -lt 2 ]; then
         err "--ref requires a value"
@@ -100,62 +88,8 @@ done
 
 CANONICAL_DIR="${HOME}/.agents/skills/${SKILL_NAME}"
 CANONICAL_FILE="${CANONICAL_DIR}/SKILL.md"
-
-provider_link_path() {
-  case "$1" in
-    gemini) printf '%s\n' "${HOME}/.gemini/config/skills/${SKILL_NAME}" ;;
-    codex) printf '%s\n' "${HOME}/.codex/skills/${SKILL_NAME}" ;;
-    claude) printf '%s\n' "${HOME}/.claude/skills/${SKILL_NAME}" ;;
-    *)
-      err "Unsupported provider '$1' (expected: gemini, codex, claude, or all)"
-      exit 1
-      ;;
-  esac
-}
-
-resolve_providers() {
-  local raw="$1"
-  local list=()
-  if [ -z "$raw" ]; then
-    list=(gemini codex)
-    if [ -d "${HOME}/.claude" ]; then
-      list+=(claude)
-    fi
-  elif [ "$raw" = "all" ]; then
-    list=(gemini codex claude)
-  else
-    local IFS=','
-    local item
-    for item in $raw; do
-      item="${item//[[:space:]]/}"
-      [ -z "$item" ] && continue
-      if [ "$item" = "all" ]; then
-        list=(gemini codex claude)
-        break
-      fi
-      provider_link_path "$item" >/dev/null
-      list+=("$item")
-    done
-  fi
-
-  if [ "${#list[@]}" -eq 0 ]; then
-    err "No valid providers selected."
-    exit 1
-  fi
-
-  # Deduplicate while preserving order
-  local seen=""
-  local p
-  for p in "${list[@]}"; do
-    case ",$seen," in
-      *,"$p",*) ;;
-      *)
-        seen="${seen:+${seen},}${p}"
-        printf '%s\n' "$p"
-        ;;
-    esac
-  done
-}
+GEMINI_LINK_PATH="${HOME}/.gemini/config/skills/${SKILL_NAME}"
+PONYTAIL_PLUGIN_DIR="${HOME}/.gemini/config/plugins/ponytail"
 
 remove_link_or_dir() {
   local target="$1"
@@ -168,11 +102,7 @@ remove_link_or_dir() {
 }
 
 do_uninstall() {
-  local p link_path
-  while IFS= read -r p; do
-    link_path="$(provider_link_path "$p")"
-    remove_link_or_dir "$link_path"
-  done < <(resolve_providers "${PROVIDERS:-all}")
+  remove_link_or_dir "$GEMINI_LINK_PATH"
 
   if [ -d "$CANONICAL_DIR" ]; then
     run_cmd rm -rf "$CANONICAL_DIR"
@@ -183,6 +113,8 @@ do_uninstall() {
   else
     log "Nothing to remove at: $CANONICAL_DIR"
   fi
+
+  log "Note: ponytail plugin was left installed. To remove it: agy plugin uninstall ponytail"
 }
 
 install_skill_file() {
@@ -220,36 +152,61 @@ install_skill_file() {
   fi
 }
 
-link_provider() {
-  local provider="$1"
-  local link_path
-  link_path="$(provider_link_path "$provider")"
+link_gemini() {
   local parent_dir
-  parent_dir="$(dirname "$link_path")"
+  parent_dir="$(dirname "$GEMINI_LINK_PATH")"
 
   run_cmd mkdir -p "$parent_dir"
 
-  if [ -L "$link_path" ]; then
-    run_cmd ln -sfn "$CANONICAL_DIR" "$link_path"
-  elif [ -e "$link_path" ]; then
+  if [ -L "$GEMINI_LINK_PATH" ]; then
+    run_cmd ln -sfn "$CANONICAL_DIR" "$GEMINI_LINK_PATH"
+  elif [ -e "$GEMINI_LINK_PATH" ]; then
     if [ "$FORCE" -eq 1 ]; then
-      local backup="${link_path}.bak.$(date +%Y%m%d%H%M%S)"
-      log "Backing up existing target: $link_path -> $backup"
-      run_cmd mv "$link_path" "$backup"
-      run_cmd ln -s "$CANONICAL_DIR" "$link_path"
+      local backup="${GEMINI_LINK_PATH}.bak.$(date +%Y%m%d%H%M%S)"
+      log "Backing up existing target: $GEMINI_LINK_PATH -> $backup"
+      run_cmd mv "$GEMINI_LINK_PATH" "$backup"
+      run_cmd ln -s "$CANONICAL_DIR" "$GEMINI_LINK_PATH"
     else
-      err "Existing non-symlink target at $link_path (re-run with --force to back up and replace)"
+      err "Existing non-symlink target at $GEMINI_LINK_PATH (re-run with --force to back up and replace)"
       exit 1
     fi
   else
-    run_cmd ln -s "$CANONICAL_DIR" "$link_path"
+    run_cmd ln -s "$CANONICAL_DIR" "$GEMINI_LINK_PATH"
   fi
 
-  if [ "$DRY_RUN" -eq 0 ] && [ ! -f "${link_path}/SKILL.md" ]; then
-    err "Verification failed for $provider at ${link_path}/SKILL.md"
+  if [ "$DRY_RUN" -eq 0 ] && [ ! -f "${GEMINI_LINK_PATH}/SKILL.md" ]; then
+    err "Verification failed for gemini at ${GEMINI_LINK_PATH}/SKILL.md"
     exit 1
   fi
-  log "Linked ${provider}: ${link_path} -> ${CANONICAL_DIR}"
+  log "Linked gemini: ${GEMINI_LINK_PATH} -> ${CANONICAL_DIR}"
+}
+
+is_ponytail_installed() {
+  if [ -d "$PONYTAIL_PLUGIN_DIR" ]; then
+    return 0
+  fi
+  if command -v agy >/dev/null 2>&1; then
+    if agy plugin list 2>/dev/null | grep -qE '^-[[:space:]]+ponytail([[:space:]]|$)'; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+install_ponytail_if_missing() {
+  if is_ponytail_installed; then
+    log "Ponytail plugin already installed — skipping."
+    return 0
+  fi
+
+  if ! command -v agy >/dev/null 2>&1; then
+    log "Warning: 'agy' CLI not found; install ponytail manually with:"
+    log "  agy plugin install ${PONYTAIL_REPO_URL}"
+    return 0
+  fi
+
+  log "Installing ponytail plugin for Antigravity..."
+  run_cmd agy plugin install "$PONYTAIL_REPO_URL"
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -258,13 +215,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
 fi
 
 install_skill_file
-
-selected_providers=()
-while IFS= read -r p; do
-  selected_providers+=("$p")
-  link_provider "$p"
-done < <(resolve_providers "$PROVIDERS")
+link_gemini
+install_ponytail_if_missing
 
 log ""
-log "Installed ${SKILL_NAME} to ${CANONICAL_FILE} (providers: ${selected_providers[*]})."
+log "Installed ${SKILL_NAME} to ${CANONICAL_FILE} (Gemini / Antigravity)."
 log "Next: open a new thread in T3 Code (ensure 'Show skills in slash menu' is enabled) and run: /dev-team <task>"
